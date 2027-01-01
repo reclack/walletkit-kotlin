@@ -118,6 +118,10 @@ dependencies {
 }
 ```
 
+`minSdk 24`, and your app needs `compileSdk 35` or later: the picker brings
+Compose, and Compose requires it of everything downstream. Nothing here needs
+a particular `targetSdk`.
+
 Or straight from GitHub through JitPack, for a fix that is merged but not
 published:
 
@@ -197,6 +201,120 @@ somebody they are broke.
 
 There is no `variant`. A wallet picker on a phone is a sheet, so the choice
 the browser package offers between inline and modal does not arise.
+
+### Which chain
+
+`WalletConnection` carries `chain` as a CAIP-2 id, as `eip155:8453` or
+`solana:mainnet`, rather than a number. Not every chain has a numeric id:
+Solana names its clusters, and a `Long` cannot hold one. `chainId` is still
+there and derives from it, giving `null` off EVM rather than a plausible
+wrong number.
+
+That id goes up with the challenge, along with `chain_family`, so the engine
+knows which signature scheme it is verifying rather than inferring it from the
+shape of the address.
+
+## Which wallet
+
+The wallets your app can offer come from Reclack's public configuration, not
+from a list in the APK: copies drift, and a wallet that changes its scheme
+should not need an app release.
+
+```kotlin
+val catalog = WalletCatalog(client).fetch()
+val installed = installedWallets(context, catalog)
+
+val offer = catalog.filter { it.reachable && it.signs(ChainFamily.EVM) }
+```
+
+`fetch()` never throws. An empty catalogue is a working picker with nothing in
+it rather than a screen that fails to open.
+
+`reachable` is false for a transport this build does not carry. Such a row is
+listed and not offered, which is far better than one that silently does
+nothing when tapped.
+
+`installedWallets` is best effort, deliberately. Android 11 and later answer
+only for schemes declared in the manifest's `<queries>`, so an undeclared
+wallet reads as not installed. It is then offered rather than hidden: a wallet
+somebody holds that we failed to detect must still be reachable.
+
+```xml
+<queries>
+    <intent>
+        <action android:name="android.intent.action.VIEW" />
+        <data android:scheme="metamask" />
+    </intent>
+</queries>
+```
+
+### The picker
+
+```kotlin
+var choosing by remember { mutableStateOf(false) }
+
+if (choosing) {
+    WalletPickerSheet(
+        model = WalletPickerModel(
+            source = catalog,
+            installed = installed,
+            family = ChainFamily.EVM,
+        ),
+        onChoose = { wallet ->
+            choosing = false
+            connect(wallet)
+        },
+        onDismiss = { choosing = false },
+        theme = theme,
+    )
+}
+```
+
+Five wallets, then a counted door to the rest. A sheet that opens onto
+sixty-eight rows asks somebody to read a directory; almost everybody holds
+one of the first few, and the long tail is a search away rather than in the
+way. Behind the door is a four-column grid, because a logo is what people
+recognise and four to a row puts twenty on screen instead of six.
+
+`WalletPickerSheet` is a `ModalBottomSheet`. If your app already owns its
+sheet, or wants the picker inline, compose `WalletPicker` instead and keep
+the sheet:
+
+```kotlin
+WalletPicker(
+    model = model,
+    palette = rememberWalletPalette(theme),
+    onChoose = ::connect,
+)
+```
+
+Tapping a row that is installed connects. Tapping one that is not opens its
+store page. Tapping one whose transport this build does not carry does
+nothing, and the row says so rather than looking merely broken. That decision
+is `WalletPickerModel.choice`, which is plain Kotlin and tested as such.
+
+Logos for sixty-eight wallets ship inside the AAR, the same files the
+browser, Flutter and Swift packages use. Bundled rather than fetched: a
+picker that reaches out for sixty-eight images shows sixty-eight grey squares
+on a slow connection, and a wallet list is the first screen somebody judges
+you by. They live in `assets/` rather than `res/drawable` so the filenames
+stay byte-identical across all four packages. A wallet with no artwork draws
+its initial instead.
+
+The sheet follows `WalletKitTheme`, not your Material theme, so a merchant's
+brand colour reaches it. With `ThemeMode.SYSTEM` it follows the phone.
+
+#### What the picker costs you
+
+Compose, pinned through `compose-bom:2026.06.01`. That is not the newest BOM,
+deliberately: from Compose 1.12 the libraries demand `compileSdk 37` of
+everything that depends on them, and an SDK that forces every app taking it
+onto a brand new compileSdk for the sake of one sheet is an SDK people pin to
+the previous version of. This library stays on `compileSdk 36`. Raise both
+together when your apps are ready.
+
+If your app is Views rather than Compose, none of the above is reachable and
+the catalogue above still is: build your own sheet from it.
 
 ## Where the session lives
 
@@ -286,7 +404,7 @@ always a sheet, and a connection stays open until you disconnect it.
 | Argument | Called with |
 | --- | --- |
 | `request` | The `ConnectRequest` above |
-| `onConnect` | `ConnectResult`: address, chainId, connector, family, balances |
+| `onConnect` | `ConnectResult`: address, chain, chainId, connector, family, balances |
 | `onCancel` | nothing, the person closed the sheet |
 | `onError` | a message a person can read |
 
@@ -320,11 +438,14 @@ or `SETTLED`.
 
 ### `WalletConnector`
 
-Six members are required: `address`, `chainId`, `name`, `connect()`,
-`disconnect()` and `signPersonalMessage()`. Three have defaults that report
-they are unavailable, so a connector that only signs in compiles unchanged:
-`sendTransaction()`, `receipt()` and `ethCall()`. Paying needs the first
-two; a balance needs the third.
+Six members are required: `address`, `chain`, `name`, `connect()`,
+`disconnect()` and `signPersonalMessage()`. `family` defaults to EVM, so a
+connector written before Solana existed still conforms. Three more have
+defaults that report they are unavailable, so a connector that only signs in
+compiles unchanged: `sendTransaction()`, `receipt()` and `ethCall()`. Paying
+needs the first two; a balance needs the third.
+
+`chain` is CAIP-2, not a number: `eip155:8453`, `solana:mainnet`.
 
 ### `WalletKitException`
 
