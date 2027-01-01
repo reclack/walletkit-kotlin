@@ -29,7 +29,12 @@ class ReclackWalletKit(
         val connection = if (address == null) {
             connector.connect()
         } else {
-            WalletConnection(address, connector.chainId ?: 0, connector.name)
+            WalletConnection(
+                address = address,
+                chain = connector.chain ?: connector.family.namespace,
+                connector = connector.name,
+                family = connector.family,
+            )
         }
         return signIn(connection)
     }
@@ -42,8 +47,10 @@ class ReclackWalletKit(
      */
     suspend fun signIn(connection: WalletConnection): SignInResult {
         val challenge = client.challenge(
-            connection.address,
-            if (connection.chainId == 0L) null else connection.chainId,
+            address = connection.address,
+            chainId = connection.chainId,
+            family = connection.family,
+            chain = connection.chain,
         )
         val signature = sign(challenge.message)
         return client.verify(
@@ -61,7 +68,12 @@ class ReclackWalletKit(
             WalletKitReason.WALLET_NOT_CONNECTED,
             "Connect a wallet before adding it.",
         )
-        val challenge = client.challenge(address, connector.chainId)
+        val challenge = client.challenge(
+            address = address,
+            chainId = connector.chain?.substringAfterLast(':')?.toLongOrNull(),
+            family = connector.family,
+            chain = connector.chain,
+        )
         val signature = sign(challenge.message)
         return client.linkWallet(
             address = address,

@@ -6,9 +6,23 @@ import java.math.BigInteger
  *
  * The same choice the browser package offers: restricting the picker to one
  * family where your checkout only settles on one. */
-enum class ChainFamily(val namespace: String) {
-    EVM("eip155"),
-    SVM("solana"),
+enum class ChainFamily(
+    /** The CAIP-2 namespace this family connects under. */
+    val namespace: String,
+    /** What the engine calls it on the wire. Not the namespace: the engine
+     * names the family, and CAIP names the chain. */
+    val wire: String,
+) {
+    EVM("eip155", "evm"),
+    SVM("solana", "svm"),
+    ;
+
+    companion object {
+        /** Lenient on purpose: a family this build has not heard of reads as
+         * EVM rather than failing a decode that would drop the whole row. */
+        fun from(wire: String): ChainFamily =
+            entries.firstOrNull { it.wire == wire } ?: EVM
+    }
 }
 
 /** What a caller wants out of the connection. */
@@ -72,6 +86,8 @@ data class AssetBalance(
 /** A wallet that connected, and what was learned from it. */
 data class ConnectResult(
     val address: String,
+    /** The numeric chain id, or zero where the family has no such thing.
+     * [chain] carries the CAIP-2 id either way. */
     val chainId: Long,
     /** How the wallet named itself, for the person's recognition. Never used
      * to decide anything. */
@@ -81,4 +97,6 @@ data class ConnectResult(
      * answer for is absent rather than zero: not knowing and holding nothing
      * are different facts. */
     val balances: List<AssetBalance> = emptyList(),
+    /** The chain as a CAIP-2 id: "eip155:8453", "solana:mainnet". */
+    val chain: String = "",
 )

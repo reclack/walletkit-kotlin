@@ -3,11 +3,33 @@ package com.reclack.walletkit
 /** A connected wallet, as the connector sees it. */
 data class WalletConnection(
     val address: String,
-    val chainId: Long,
+    /** The chain, as a CAIP-2 id: "eip155:8453", "solana:mainnet".
+     *
+     * A string rather than a number because not every chain has a numeric id.
+     * Solana names its clusters, and a Long cannot hold one. */
+    val chain: String,
     /** How the wallet named itself, for the person's recognition. Never used to
      * decide anything. */
     val connector: String,
-)
+    /** Which address shape this is. */
+    val family: ChainFamily = ChainFamily.EVM,
+) {
+    /** The numeric chain id where there is one, else null. */
+    val chainId: Long?
+        get() = if (family == ChainFamily.EVM) {
+            chain.substringAfterLast(':').toLongOrNull()
+        } else {
+            null
+        }
+
+    /** 0x1234…abcd. */
+    val short: String
+        get() = if (address.length > 10) {
+            "${address.take(6)}…${address.takeLast(4)}"
+        } else {
+            address
+        }
+}
 
 /** How the app introduces itself in a wallet's approval prompt. */
 data class WalletAppIdentity(
@@ -31,8 +53,13 @@ interface WalletConnector {
     /** The connected address, lowercased, or null when nothing is connected. */
     val address: String?
 
-    /** The chain the wallet is on, or null when disconnected. */
-    val chainId: Long?
+    /** The chain the wallet is on as a CAIP-2 id, or null when disconnected. */
+    val chain: String?
+
+    /** Which address shape this connector speaks. Defaulted to EVM, so a
+     * connector written before Solana existed still conforms. */
+    val family: ChainFamily
+        get() = ChainFamily.EVM
 
     /** How the wallet named itself. */
     val name: String
@@ -88,10 +115,13 @@ suspend fun WalletConnector.open(
     val connection = connect()
     val result = ConnectResult(
         address = connection.address,
-        chainId = connection.chainId,
+        chainId = connection.chainId ?: 0L,
         connector = connection.connector,
-        family = request.family,
+        // What connected, not what was asked for: a wallet that came back on
+        // another family is a fact the screen has to show.
+        family = connection.family,
         balances = balances(connection.address, request),
+        chain = connection.chain,
     )
     onConnect?.invoke(result)
     result
@@ -101,7 +131,7 @@ suspend fun WalletConnector.open(
     if (e.reason == WalletKitReason.WALLET_REJECTED) {
         onCancel?.invoke()
     } else {
-        onError?.invoke(e.message ?: "Could not connect.")
+        onError?.invoke(e.message)
     }
     null
 }

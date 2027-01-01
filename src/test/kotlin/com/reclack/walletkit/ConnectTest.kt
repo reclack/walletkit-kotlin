@@ -14,7 +14,7 @@ private class FakeConnector(
     private val rejects: Boolean = false,
 ) : WalletConnector {
     override val address: String? = "0xabc"
-    override val chainId: Long? = 8453
+    override val chain: String? = "eip155:8453"
     override val name: String = "Test Wallet"
 
     override suspend fun connect(): WalletConnection {
@@ -24,7 +24,7 @@ private class FakeConnector(
                 "The person closed the sheet.",
             )
         }
-        return WalletConnection("0xabc", 8453, "Test Wallet")
+        return WalletConnection("0xabc", "eip155:8453", "Test Wallet")
     }
 
     override suspend fun disconnect() {}

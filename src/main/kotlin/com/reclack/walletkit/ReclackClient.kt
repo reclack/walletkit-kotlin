@@ -26,6 +26,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -84,17 +85,44 @@ class ReclackClient(
 
     // --- auth ----------------------------------------------------------------
 
-    suspend fun challenge(address: String, chainId: Long? = null): Challenge =
+    suspend fun challenge(
+        address: String,
+        chainId: Long? = null,
+        family: ChainFamily = ChainFamily.EVM,
+        chain: String? = null,
+    ): Challenge =
         send(
             method = "POST",
             path = "/v1/auth/challenge",
             body = buildJsonObject {
                 put("address", JsonPrimitive(address))
-                chainId?.let { put("chain_id", JsonPrimitive(it)) }
+                // Always sent, so the engine knows which address shape it is
+                // verifying rather than inferring it from the address.
+                put("chain_family", JsonPrimitive(family.wire))
+                if (family == ChainFamily.EVM && chainId != null) {
+                    put("chain_id", JsonPrimitive(chainId))
+                }
+                if (family == ChainFamily.SVM && !chain.isNullOrEmpty()) {
+                    put("chain", JsonPrimitive(chain))
+                }
             },
             authenticated = false,
             serializer = Challenge.serializer(),
         )
+
+    /** The wallets this app can offer, from public configuration.
+     *
+     * Unauthenticated: the picker opens before anybody has signed in, which is
+     * the whole point of it. */
+    suspend fun walletCatalog(): List<CatalogWallet> =
+        send(
+            method = "GET",
+            path = "/v1/configurations",
+            body = null,
+            authenticated = false,
+            serializer = CatalogRows.serializer(),
+            query = mapOf("name" to "wallets"),
+        ).data.firstOrNull()?.value ?: emptyList()
 
     suspend fun verify(
         address: String,
@@ -301,8 +329,9 @@ class ReclackClient(
         body: JsonObject?,
         authenticated: Boolean,
         serializer: kotlinx.serialization.KSerializer<T>,
+        query: Map<String, String> = emptyMap(),
     ): T {
-        val raw = sendRaw(method, path, body, authenticated)
+        val raw = sendRaw(method, path, body, authenticated, query = query)
         return json.decodeFromString(serializer, raw)
     }
 
@@ -316,6 +345,7 @@ class ReclackClient(
         body: JsonObject?,
         authenticated: Boolean,
         headers: Map<String, String> = emptyMap(),
+        query: Map<String, String> = emptyMap(),
     ): String {
         var token: String? = null
         if (authenticated) {
@@ -325,7 +355,7 @@ class ReclackClient(
                 ?: throw WalletKitException(WalletKitReason.NOT_SIGNED_IN, "Sign in to continue.")
         }
 
-        var (status, text) = perform(method, path, body, token, headers)
+        var (status, text) = perform(method, path, body, token, headers, query)
 
         // A 401 means the access token died in flight, so the session is
         // refreshed and the call retried exactly once. More would be a loop
@@ -334,7 +364,7 @@ class ReclackClient(
             val refreshed = refresh()
             if (refreshed != null) {
                 val retry =
-                    perform(method, path, body, refreshed.accessToken, headers)
+                    perform(method, path, body, refreshed.accessToken, headers, query)
                 status = retry.first
                 text = retry.second
             }
@@ -350,10 +380,18 @@ class ReclackClient(
         body: JsonObject?,
         token: String?,
         headers: Map<String, String> = emptyMap(),
+        query: Map<String, String> = emptyMap(),
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
         val payload = body?.let { json.encodeToString(JsonElement.serializer(), it) }
+        // Through HttpUrl rather than string concatenation, so a value with a
+        // space or an ampersand in it is encoded rather than read as another
+        // parameter.
+        val url = (baseUrl.trimEnd('/') + path).toHttpUrl().newBuilder()
+            .apply { query.forEach { (name, value) -> addQueryParameter(name, value) } }
+            .build()
+
         val request = Request.Builder()
-            .url(baseUrl.trimEnd('/') + path)
+            .url(url)
             .method(
                 method,
                 if (method == "GET" || method == "DELETE") null
@@ -368,7 +406,7 @@ class ReclackClient(
 
         try {
             http.newCall(request).execute().use { response ->
-                response.code to (response.body?.string() ?: "")
+                response.code to response.body.string()
             }
         } catch (_: IOException) {
             throw WalletKitException(
